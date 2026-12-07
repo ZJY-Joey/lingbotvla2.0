@@ -66,3 +66,63 @@ Validated on myk PPU-ZW810E card 7 on 2026-12-07 with batch size 1:
 
 This is a single-step execution check, not a convergence, full-optimizer-memory
 or robot deployment result. The pretrained weights and pi0.5 dataset are unchanged.
+
+## LoRA and full training
+
+`configs/vla/ur10e/finetune.yaml` defines both runs: 6,250 optimizer updates,
+global batch 32, 200-update linear warmup then constant learning rate, AdamW
+betas (0.9, 0.95), eps 1e-8, zero weight decay, gradient norm clip 1.0.
+Parameters and optimizer states are FP32; forwards use BF16 autocast.
+
+- LoRA: rank/alpha 32, dropout 0, attention q/v projections in the language and
+  action streams, LR 5e-5. Task projections, time MLPs, query tokens and auxiliary
+  heads train at 1e-5. Vision, routers and MoE expert weights remain frozen.
+- Full: all policy parameters at 5e-5, without an expert LR multiplier; two PPU
+  ranks use FSDP sharding. Microbatches are respectively 2 and 1 per rank, with
+  accumulation to global batch 32. Full distributed acceptance is gated at runtime.
+
+Training restores upstream depth, future-depth and video supervision from frozen
+teachers. Actual frames at t and t+9 use identical photometric augmentation;
+the video teacher receives effective FPS 30/9 and native block-causal SDPA.
+Action loss is L1 flow matching, with upstream MoE regularizers retained.
+Teacher target shape/finite checks passed separately on myk.
+
+The queue waits for cards below 500 MiB used on two consecutive polls. LoRA uses
+card 7; full waits for two cards from the existing pi0.5 pool 4/5/6. It never
+stops other jobs. Each run first saves at update 2, resumes to update 100, checks
+finite gradients and actual AdamW updates, then resumes to 6,250. These updates
+are part of the total budget. A failed gate stops that run and keeps its log.
+Only one queue may own an output directory. Do not separately launch training
+against an output directory already managed by the queue.
+
+Launch once, after activating the environment as above:
+
+```bash
+mkdir -p "$LINGBOT_STORAGE/outputs/ur10e_ft_20261207"
+nohup python -u -m tasks.ur10e.queue \
+  --output "$LINGBOT_STORAGE/outputs/ur10e_ft_20261207" \
+  > "$LINGBOT_STORAGE/outputs/ur10e_ft_20261207/queue.log" 2>&1 < /dev/null &
+```
+
+Read status without allocating a card or importing the model:
+
+```bash
+source /mnt/data/nas/B_zone_nas/mayukai/jiayi/lingbotvla2.0/environment/activate-myk.sh
+cd "$LINGBOT_CODE"
+python -m tasks.ur10e.queue --status --output "$LINGBOT_STORAGE/outputs/ur10e_ft_20261207"
+```
+
+`queue.json` records waiting/running/failed/complete, PID, assigned cards and log.
+Each mode writes `run.json`, `train.jsonl`, `status.json`, `latest.json` and, after
+100 updates, `preflight.json`. `running` alone does not mean the preflight passed.
+Validation uses every validation window every 500 updates with fixed FM noise,
+averaged first per episode then equally across the three stages. No test episodes
+are used to select checkpoints. The offline loss is not robot success rate.
+
+Checkpoints are saved every 1,000 updates, at 100 and 6,250, and on a validation
+improvement. Keep best plus latest two. LoRA checkpoints contain adapters,
+trainable interface/auxiliary parameters and AdamW state, requiring the same
+unchanged pretrained base; full checkpoints use sharded distributed state.
+Resume verifies dataset/config/norm hashes and rank count, restores RNG and the
+deterministic global sample stream. `complete.json` is written last; incomplete
+checkpoints are not advertised for resume. Outputs remain ignored by Git on OSS.

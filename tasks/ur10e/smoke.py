@@ -45,7 +45,7 @@ def make_config(root):
     return config
 
 
-def load_policy(root, config):
+def load_policy(root, config, device="cuda"):
     apply_lingbot_qwen3_vl_patch()
     with init_empty_weights(include_buffers=False):
         model = LingbotVlaV2Policy(config, eval=True)
@@ -60,7 +60,7 @@ def load_policy(root, config):
         model.load_state_dict(tensors, strict=False, assign=True)
         print("loaded", shard, flush=True)
     assert not any(p.is_meta for p in model.parameters())
-    return model.to(device="cuda", dtype=torch.float32).train()
+    return model.to(device=device, dtype=torch.float32).train()
 
 
 def main():

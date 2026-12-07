@@ -89,7 +89,7 @@ def compute_stats(root, output):
 
 
 class UR10eDataset(torch.utils.data.Dataset):
-    def __init__(self, root, split, processor, config, stats_path, augment=True):
+    def __init__(self, root, split, processor, config, stats_path, augment=True, auxiliary=False):
         from lingbotvla.data.vla_data.utils import FeatureTransform
 
         if split not in ("train", "val", "test"):
@@ -98,6 +98,7 @@ class UR10eDataset(torch.utils.data.Dataset):
         self.rows = json.loads((self.root / split / "meta/full_windows.json").read_text())
         self.ends = list(accumulate(r["valid_starts"] for r in self.rows))
         self.augment = augment and split == "train"
+        self.auxiliary = auxiliary
         receipt = json.loads(Path(stats_path).read_text())["provenance"]
         assert receipt == audit_splits(self.root), "Statistics belong to a different export"
         data_config = SimpleNamespace(joints=[repr(j) for j in JOINTS], cameras=CAMERAS,
@@ -105,38 +106,56 @@ class UR10eDataset(torch.utils.data.Dataset):
         self.transform = FeatureTransform(
             str(Path(__file__).resolve().parents[2] / "configs/robot_configs/ur10e.yaml"),
             data_config, config, processor, chunk_size=HORIZON, norm_stats_path=str(stats_path),
-            image_augment=False, use_depth_align=False, use_future_image=False,
+            image_augment=False, use_depth_align=auxiliary, use_future_image=auxiliary,
         )
 
     def __len__(self):
         return self.ends[-1]
 
-    @lru_cache(maxsize=4)
+    @lru_cache(maxsize=16)
     def episode(self, idx):
         table = pq.ParquetFile(self.root / self.split / f"data/chunk-000/episode_{idx:06d}.parquet")
         ends = list(accumulate(table.metadata.row_group(i).num_rows for i in range(table.num_row_groups)))
         return table, ends, to_pose(table.read(columns=["actions"])["actions"].to_pylist())
 
+    @lru_cache(maxsize=8)
+    def frames(self, ep, group):
+        return self.episode(ep)[0].read_row_group(group, columns=["state", "image", "wrist_image"])
+
+    def raw_frame(self, ep, t):
+        _, ends, _ = self.episode(ep)
+        group = bisect_right(ends, t)
+        return self.frames(ep, group).slice(t - (ends[group - 1] if group else 0), 1).to_pylist()[0]
+
     def __getitem__(self, index):
+        augment_seed = None
+        if isinstance(index, tuple):
+            index, augment_seed = index
         if not 0 <= index < len(self):
             raise IndexError(index)
         ep = bisect_right(self.ends, index)
         t = index - (self.ends[ep - 1] if ep else 0)
-        table, ends, actions = self.episode(ep)
-        group = bisect_right(ends, t)
-        row = table.read_row_group(group, columns=["state", "image", "wrist_image"]).slice(
-            t - (ends[group - 1] if group else 0), 1).to_pylist()[0]
-        images = [np.array(Image.open(BytesIO(row[k]["bytes"])).convert("RGB")) for k in ("image", "wrist_image")]
+        _, _, actions = self.episode(ep)
+        row = self.raw_frame(ep, t)
+        frame_rows = [row, self.raw_frame(ep, t + HORIZON - 1)] if self.auxiliary else [row]
+        images = [np.array(Image.open(BytesIO(r[k]["bytes"])).convert("RGB"))
+                  for r in frame_rows for k in ("image", "wrist_image")]
         assert all(im.shape == (224, 224, 3) for im in images)
         if self.augment:
-            brightness, contrast = np.random.uniform(.95, 1.05, 2)
+            rng = np.random.default_rng(augment_seed) if augment_seed is not None else np.random
+            brightness, contrast = rng.uniform(.95, 1.05, 2)
             for image in images:
                 roi = image[28:196].astype(np.float32)
                 center = roi.mean((0, 1), keepdims=True)
                 image[28:196] = np.clip(np.rint((center + (roi-center)*contrast)*brightness), 0, 255).astype(np.uint8)
         chunk = actions[t:t+HORIZON]
         assert chunk.shape == (HORIZON, 8)
+        if self.auxiliary:
+            # Teacher helpers expect BCHW; same photometric gains for time and views.
+            image, wrist = (torch.from_numpy(np.stack(images[j::2])).permute(0, 3, 1, 2) for j in (0, 1))
+        else:
+            image, wrist = map(torch.from_numpy, images)
         item = {"state": torch.from_numpy(to_pose(row["state"])), "actions": torch.from_numpy(chunk.copy()),
                 "actions_is_pad": torch.zeros(HORIZON, dtype=torch.bool), "task": TASK,
-                "image": torch.from_numpy(images[0]), "wrist_image": torch.from_numpy(images[1])}
+                "image": image, "wrist_image": wrist}
         return self.transform.apply(item)
