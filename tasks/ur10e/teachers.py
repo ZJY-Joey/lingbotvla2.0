@@ -9,6 +9,9 @@ def configure_training(root, config):
     config.compute_alignment_loss = True
     config.loss_type = "L1_fm"
     config.use_moe_expert_lr = False
+    # Upstream caches image split sizes for the first batch. Validation uses a
+    # different batch size, so recompute grid metadata instead of reusing it.
+    config.precompute_grid_thw = False
     config.align_params["depth"].update(
         moge_path=str(root / "checkpoints/moge2/model.pt"),
         morgbd_path=str(root / "checkpoints/lingbot-base/depth/model.pt"),

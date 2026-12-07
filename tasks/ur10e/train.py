@@ -226,7 +226,7 @@ def main():
             losses /= world
         grad_value = scalar(grad)
         torch.cuda.synchronize()
-        record = {"step": step, "loss": losses.tolist(), "grad_norm": grad_value,
+        record = {"step": step, "pid": os.getpid(), "loss": losses.tolist(), "grad_norm": grad_value,
                   "lr": [g["lr"] for g in optimizer.param_groups], "seconds": time.monotonic()-tick,
                   "peak_gib": torch.cuda.max_memory_allocated()/2**30, "state": "training"}
         if rank == 0:
