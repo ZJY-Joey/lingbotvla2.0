@@ -1,0 +1,50 @@
+# LingBot-VLA 2.0 on myk
+
+Code and configuration live at
+`/mnt/data/nas/B_zone_nas/mayukai/jiayi/lingbotvla2.0`.
+
+The independent environment, caches, and validation reports live at
+`/mnt/data/oss/moqi-sh-oss/mayukai/jiayi/lingbotvla2.0`.
+
+The repository's ignored `checkpoints/` entries link to the existing, verified
+OSS assets under `/mnt/data/oss/moqi-sh-oss/mayukai/jiayi/vla/weights/`:
+
+- `lingbot-base` is `robbyant/lingbot-vla-v2-6b`, including the depth and video teachers.
+- `qwen3-vl` is the accompanying Qwen3-VL-4B-Instruct checkpoint.
+- `moge2` supplies MoGe-2 geometry weights.
+
+`verify_weights.py` reads every file and checks the recorded SHA256. Its receipt
+is stored in `$LINGBOT_STORAGE/reports/weights.json`.
+
+The upstream baseline is commit
+`be969b8fd117fb70550c5d4bf4bc328211b5b1b6`.
+The original NVIDIA installation instructions remain in the root README.
+
+For this PPU machine, the independent Python 3.12 overlay inherits vendor
+PyTorch 2.7.0, torchvision, FlashAttention and Triton from the system.
+`restore_packages.py` recovers the other pinned dependencies from the user's
+previously verified environment archive and checks each recovered file.
+The upstream NVIDIA recipe requires PyTorch 2.8.0. The PPU overlay therefore
+requires its own acceptance results for each operation.
+
+Activate from any shell:
+
+```bash
+source /mnt/data/nas/B_zone_nas/mayukai/jiayi/lingbotvla2.0/environment/activate-myk.sh
+cd "$LINGBOT_CODE"
+```
+
+On an available card, run:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 python environment/check_environment.py
+```
+
+The acceptance scope and actual versions are recorded in
+`$LINGBOT_STORAGE/reports/environment.json`.
+UR10e data mapping, task normalization and the fine-tuning configuration require
+a subsequent task-specific integration.
+
+The LeRobot constant import supports the 0.3.2 package layout recovered from the
+archive. `versions.json` records the actual core package versions. The official
+training entry has been checked by import without starting a training job.

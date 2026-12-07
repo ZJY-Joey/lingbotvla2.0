@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv
+checkpoints/
+cache/
+outputs/
+reports/
+*.bundle
+*.log
+environment/installed-ppu.txt
+environment/ppu-config/UMD.config
