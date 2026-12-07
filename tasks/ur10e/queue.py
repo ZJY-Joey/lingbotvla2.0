@@ -107,6 +107,8 @@ def main():
             else:
                 command += ["-m"]
             command += ["tasks.ur10e.train", "--mode", mode, "--output", str(output), "--stop-after", str(target)]
+            if target == 2:
+                command += ["--workers", "0"]
             log = output / f"train-to-{target}-{int(time.time())}.log"
             handles[mode] = log.open("w")
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(map(str, cards)),
