@@ -71,7 +71,7 @@ class LingbotVLAConfig(PretrainedConfig):
         router_activation: str = "softmax",
         routed_scaling_factor: float = 1.0,
         use_shared_expert_gate: bool = True,
-        moe_implementation: Optional[Literal[None, "eager", "fused"]] = None,
+        moe_implementation: Optional[Literal[None, "eager", "fused", "torch"]] = None,
         split_fused_experts_from_decoder_fsdp: bool = False,
         expert_hidden_size: int = 768,
         expert_intermediate_size: int = 2752,
@@ -151,7 +151,7 @@ class LingbotVLAConfig(PretrainedConfig):
         self.use_shared_expert_gate = use_shared_expert_gate
         self.moe_implementation = moe_implementation
         if moe_implementation is not None:
-            if moe_implementation not in ("eager", "fused"):
+            if moe_implementation not in ("eager", "fused", "torch"):
                 raise ValueError(f"Invalid moe_implementation: {moe_implementation}")
             self._moe_implementation = moe_implementation
         self.split_fused_experts_from_decoder_fsdp = split_fused_experts_from_decoder_fsdp

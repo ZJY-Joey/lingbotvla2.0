@@ -182,6 +182,10 @@ class Qwen2FusedExperts(nn.Module):
         
         Must be called via self.experts(...) so FSDP2 unshards params first.
         """
+        if module._moe_implementation == "torch":
+            from lingbotvla.ops.torch_moe import torch_moe
+            return torch_moe(hidden_states, routing_weights, selected_experts,
+                             self.gate_proj, self.up_proj, self.down_proj)
         from lingbotvla.ops.fused_moe import fused_moe_forward
         return fused_moe_forward(
             module=module,
@@ -252,7 +256,7 @@ class Qwen2TokenMoeBlock(nn.Module):
 
         # EP/fused support: choose expert storage based on moe_implementation
         self._moe_implementation = getattr(config, '_moe_implementation', None) or 'eager'
-        if self._moe_implementation == 'fused':
+        if self._moe_implementation in ('fused', 'torch'):
             self.experts = Qwen2FusedExperts(
                 self.num_experts,
                 config.hidden_size,
@@ -301,9 +305,10 @@ class Qwen2TokenMoeBlock(nn.Module):
         routing_weights = routing_weights.to(hidden_states.dtype)
 
         # Expert computation: fused (group_gemm) or eager (per-expert loop)
-        if self._moe_implementation == 'fused':
+        if self._moe_implementation in ('fused', 'torch'):
             use_robby_moe = (
-                robby_moe_forward is not None
+                self._moe_implementation == 'fused'
+                and robby_moe_forward is not None
                 and hidden_flat.is_cuda
                 and not self.training
                 and not torch.is_grad_enabled()

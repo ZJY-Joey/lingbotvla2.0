@@ -42,8 +42,8 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 python environment/check_environment.py
 
 The acceptance scope and actual versions are recorded in
 `$LINGBOT_STORAGE/reports/environment.json`.
-UR10e data mapping, task normalization and the fine-tuning configuration require
-a subsequent task-specific integration.
+UR10e data mapping, training-only normalization and the single-batch entry are
+documented in [tasks/ur10e/README.md](../tasks/ur10e/README.md).
 
 The LeRobot constant import supports the 0.3.2 package layout recovered from the
 archive. `versions.json` records the actual core package versions. The official
@@ -58,6 +58,9 @@ Validated on 2026-12-07 with PPU-ZW810E:
 - Processor tokenization and a basic PPU autograd operation passed.
 - Model loading peaked at approximately 13.8 GiB of allocated PPU memory.
 
-These checks cover environment preparation and checkpoint loading. Full policy
-forward/backward, optimizer updates, fused MoE kernels and UR10e task training
-have yet to be validated. The acceptance loader uses eager attention.
+These environment checks cover preparation and checkpoint loading. A subsequent
+UR10e test passed real-batch forward/backward and one FP32 SGD update using
+eager attention and the packed Torch MoE backend. The original Triton MoE driver
+extension failed to compile on PPU; use the task-specific entry above on myk.
+Full-training optimizer/distributed configurations and robot deployment remain
+outside this acceptance scope. The acceptance loader uses eager attention.

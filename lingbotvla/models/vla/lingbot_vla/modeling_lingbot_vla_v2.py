@@ -843,7 +843,7 @@ class FlowMatchingV2(FlowMatchingV1):
             deepstack_visual_embeds=deepstack_visual_embeds,
         )
         align_metrics = {}
-        if self.config.align_params != {}:
+        if self.config.align_params != {} and getattr(self.config, "compute_alignment_loss", True):
             loss_depth, loss_future_depth, depth_preds, future_depth_preds = self.depth_emb_forward(outputs_embeds, depth_targets, img_masks,future_depth_targets,)
             loss_depth = loss_depth * self.config.align_params["depth_loss_weight"]
             loss_future_depth = loss_future_depth * self.config.align_params.get("future_depth_loss_weight", 1.0)
@@ -1096,7 +1096,11 @@ class FlowMatchingV2(FlowMatchingV1):
                 B = losses.shape[0]
                 N = router_logits_list[0].shape[0]
                 seq_lengths = [N // B] * B
-            seqwise_layer_losses = triton_sequence_wise_balance_loss(
+            balance_loss = triton_sequence_wise_balance_loss
+            if getattr(self.config, "moe_implementation", None) == "torch":
+                from lingbotvla.ops.moe_loss import sequence_wise_balance_loss
+                balance_loss = sequence_wise_balance_loss
+            seqwise_layer_losses = balance_loss(
                 router_logits_list=tuple(router_logits_list),
                 top_k=getattr(self.config, "token_top_k", 4),
                 seq_lengths=seq_lengths,

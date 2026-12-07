@@ -52,7 +52,7 @@ def build_foundation_model(
     weights_path: Optional[str] = None,
     torch_dtype: Literal["float16", "bfloat16", "float32"] = "bfloat16",
     attn_implementation: Optional[Literal["eager", "sdpa", "flash_attention_2", "flex"]] = "flash_attention_2",
-    moe_implementation: Optional[Literal["eager", "fused"]] = None,
+    moe_implementation: Optional[Literal["eager", "fused", "torch"]] = None,
     init_device: Literal["cpu", "cuda", "meta"] = "cuda",
     config_kwargs: Optional[Dict[str, Any]] = None,
     force_use_huggingface: bool = False,
@@ -85,7 +85,7 @@ def build_foundation_model(
         raise ValueError(f'Invalid Model Config based on {config_kwargs}!!!')
 
     if moe_implementation is not None:
-        if moe_implementation not in ["eager", "fused"]:
+        if moe_implementation not in ["eager", "fused", "torch"]:
             raise ValueError(f"Invalid moe_implementation: {moe_implementation}")
         config._moe_implementation = moe_implementation
         logger.info_rank0(f"Moe implementation: {moe_implementation}")

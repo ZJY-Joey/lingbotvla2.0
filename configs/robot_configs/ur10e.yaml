@@ -1,0 +1,24 @@
+# Raw adapter output is xyz + quaternion xyzw + open-positive gripper.
+# Use the first EEF and gripper slots, leaving absent dimensions masked.
+states:
+  - observation.state.end.position:
+      origin_keys:
+        - state: {start: 0, end: 7}
+  - observation.state.effector.position:
+      origin_keys:
+        - state: {start: 7, end: 8}
+actions:
+  - action.end.position:
+      origin_keys:
+        - actions: {start: 0, end: 7}
+      subtract_state: false
+  - action.effector.position:
+      origin_keys:
+        - actions: {start: 7, end: 8}
+      subtract_state: false
+images:
+  - observation.images.camera_top:
+      origin_keys: image
+  - observation.images.camera_wrist_left:
+      origin_keys: wrist_image
+norm_stats: null  # Supplied explicitly by the task entry point, trained on train only.
