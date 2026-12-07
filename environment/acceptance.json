@@ -1,0 +1,11 @@
+{
+  "torch": "2.7.0",
+  "transformers": "4.57.3",
+  "device": "PPU-ZW810E",
+  "state": "passed",
+  "tensor_count": 1708,
+  "parameters": 6375906359,
+  "peak_gib": 13.772233963012695,
+  "seconds": 7.095209509134293,
+  "scope": "strict full checkpoint keys/shapes, finite BF16 PPU weights, processor and basic backward"
+}

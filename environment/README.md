@@ -48,3 +48,16 @@ a subsequent task-specific integration.
 The LeRobot constant import supports the 0.3.2 package layout recovered from the
 archive. `versions.json` records the actual core package versions. The official
 training entry has been checked by import without starting a training job.
+
+Validated on 2026-12-07 with PPU-ZW810E:
+
+- All 40 reused weight/asset files matched their recorded SHA256.
+- The training entry imported successfully.
+- The complete 6,375,906,359-parameter policy loaded to PPU in BF16.
+- All 1,708 checkpoint tensor names and shapes matched, and all loaded parameters were finite.
+- Processor tokenization and a basic PPU autograd operation passed.
+- Model loading peaked at approximately 13.8 GiB of allocated PPU memory.
+
+These checks cover environment preparation and checkpoint loading. Full policy
+forward/backward, optimizer updates, fused MoE kernels and UR10e task training
+have yet to be validated. The acceptance loader uses eager attention.
