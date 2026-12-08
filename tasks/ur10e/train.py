@@ -98,7 +98,7 @@ def to_device(batch):
 
 
 @torch.no_grad()
-def validate(model, dataset, rank, world, probe=False):
+def validate(model, dataset, rank, world, probe=False, heartbeat=None):
     """Full validation, fixed per-window FM noise/time, episode then stage means."""
     model.eval()
     model.config.compute_alignment_loss = False
@@ -106,6 +106,8 @@ def validate(model, dataset, rank, world, probe=False):
     indices = ([end - row["valid_starts"] // 2 - 1 for end, row in zip(dataset.ends, dataset.rows)]
                if probe else range(len(dataset)))
     for block in range(math.ceil(len(indices) / world)):
+        if heartbeat is not None and block % 64 == 0:
+            heartbeat(block * world)
         position = block * world + rank
         valid = position < len(indices)
         index = indices[min(position, len(indices) - 1)]
@@ -136,7 +138,7 @@ def main():
     parser.add_argument("--mode", choices=("lora", "full"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stop-after", type=int, default=6250)
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=0)
     args = parser.parse_args()
     root, storage = Path(os.environ["LINGBOT_CODE"]), Path(os.environ["LINGBOT_STORAGE"])
     spec = yaml.safe_load((root / "configs/vla/ur10e/finetune.yaml").read_text())
@@ -151,6 +153,11 @@ def main():
     torch.manual_seed(spec["seed"] + rank)
     np.random.seed(spec["seed"] + rank)
     args.output.mkdir(parents=True, exist_ok=True)
+    def status(state, **values):
+        if rank == 0:
+            write_json(args.output / "status.json", {"state": state, "pid": os.getpid(),
+                       "updated_at": time.time(), **values})
+    status("initializing")
     data_root = storage.parent / "pi05_ur10e_vegetable/data/pi_recording/lerobot/vegetable_v21_h10"
     norm = storage / "outputs/ur10e_smoke/norm_stats.json"
     contract = {"mode": args.mode, "spec": spec, "data": audit_splits(data_root), "norm_sha256": sha256(norm)}
@@ -180,6 +187,7 @@ def main():
     checkpoints = Checkpoints(args.output, model, optimizer, args.mode, contract)
     start = checkpoints.load()
     print("RESUME", start, "TARGET", stop, flush=True)
+    status("loading_data", step=start)
     if start >= stop:
         return
     sampler = WindowBatches(len(train), spec[args.mode]["microbatch"], rank, world,
@@ -187,7 +195,7 @@ def main():
     loader_args = dict(batch_sampler=sampler, num_workers=args.workers, pin_memory=True,
                        generator=torch.Generator().manual_seed(spec["seed"]))
     if args.workers:
-        loader_args.update(multiprocessing_context="spawn", persistent_workers=True, prefetch_factor=2)
+        loader_args.update(multiprocessing_context="spawn", persistent_workers=True, prefetch_factor=2, timeout=120)
     loader = iter(DataLoader(train, **loader_args))
     trainable = [p for p in model.parameters() if p.requires_grad]
     best = json.loads((args.output / "best_metric.json").read_text())["value"] if (args.output / "best_metric.json").exists() else float("inf")
@@ -236,15 +244,16 @@ def main():
             if step <= start + 2 or step % 10 == 0:
                 print("TRAIN", json.dumps(record), flush=True)
         improved = False
+        heartbeat = lambda count: status("validating", step=step, windows=count)
         if step >= 2 and not (args.output / "validation_probe.json").exists():
             with torch.random.fork_rng():
-                probe_metrics = validate(model, val, rank, world, probe=True)
+                probe_metrics = validate(model, val, rank, world, probe=True, heartbeat=heartbeat)
             if rank == 0:
                 write_json(args.output / "validation_probe.json", {"step": step, **probe_metrics})
         if step % spec["eval_every"] == 0 or step == spec["steps"]:
             # Validation must not change training RNG.
             with torch.random.fork_rng():
-                metrics = validate(model, val, rank, world)
+                metrics = validate(model, val, rank, world, heartbeat=heartbeat)
             improved = metrics["macro_action_loss"] < best
             best = min(best, metrics["macro_action_loss"])
             if rank == 0:
@@ -252,6 +261,7 @@ def main():
                     stream.write(json.dumps({"step": step, **metrics}) + "\n")
                 write_json(args.output / "best_metric.json", {"value": best})
         if step % spec["save_every"] == 0 or step in (spec["preflight_steps"], stop) or improved:
+            status("saving", step=step)
             checkpoints.save(step, best=improved)
         if step == spec["preflight_steps"] and rank == 0:
             write_json(args.output / "preflight.json", {"state": "passed", "step": step,

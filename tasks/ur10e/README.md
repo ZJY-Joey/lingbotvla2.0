@@ -95,6 +95,15 @@ are part of the total budget. A failed gate stops that run and keeps its log.
 Only one queue may own an output directory. Do not separately launch training
 against an output directory already managed by the queue.
 
+All queue stages use `--workers 0`: OSS does not support the Unix sockets used
+by multiprocessing tensor transfer under the configured `TMPDIR`. The previous
+two-worker resume stalled after update 2 despite a live process; in-process
+loading avoids this failure without moving assets outside the specified paths.
+The queue stops its own process group after 30 minutes without a progress or
+phase heartbeat and marks it failed, retaining the latest complete checkpoint.
+Validation emits heartbeats while traversing windows. Status includes progress
+age and process liveness; a live process alone is not evidence of training.
+
 Launch once, after activating the environment as above:
 
 ```bash

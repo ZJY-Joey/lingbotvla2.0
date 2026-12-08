@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -36,12 +37,19 @@ def main():
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--lora-cards", type=int, nargs="+", default=[7])
     parser.add_argument("--full-cards", type=int, nargs="+", default=[4, 5, 6])
+    parser.add_argument("--stall-seconds", type=int, default=1800)
     args = parser.parse_args()
     status_path = args.output / "queue.json"
     if args.status:
         report = read(status_path, {"state": "not_started"})
         for mode in ("lora", "full"):
-            report.setdefault("jobs", {}).setdefault(mode, {})["progress"] = read(args.output / mode / "status.json")
+            job = report.setdefault("jobs", {}).setdefault(mode, {})
+            progress_path = args.output / mode / "status.json"
+            job["progress"] = read(progress_path)
+            if progress_path.exists():
+                job["progress_age_seconds"] = round(time.time() - progress_path.stat().st_mtime)
+            pid = job.get("pid")
+            job["process_alive"] = bool(pid and Path(f"/proc/{pid}").exists())
         print(json.dumps(report, indent=2))
         return
     args.output.mkdir(parents=True, exist_ok=True)
@@ -61,6 +69,15 @@ def main():
         for mode, process in list(processes.items()):
             code = process.poll()
             if code is None:
+                job = jobs[mode]
+                progress = args.output / mode / "status.json"
+                last = max(job["started_at"], progress.stat().st_mtime if progress.exists() else 0)
+                if job.get("stop_sent_at") and time.time() - job["stop_sent_at"] > 30:
+                    os.killpg(process.pid, signal.SIGKILL)
+                elif not job.get("stop_sent_at") and time.time() - last > args.stall_seconds:
+                    job.update(state="stalled", reason="No progress or phase heartbeat within timeout",
+                               stop_sent_at=time.time())
+                    os.killpg(process.pid, signal.SIGTERM)
                 continue
             handles.pop(mode).close()
             del processes[mode]
@@ -69,7 +86,7 @@ def main():
             target = jobs[mode]["target"]
             if code or latest != target:
                 jobs[mode].update(state="failed", exit_code=code,
-                                  reason="Check log; no automatic retry after a failed gate")
+                                  reason=jobs[mode].get("reason", "Check log; no automatic retry after a failed gate"))
             else:
                 jobs[mode].update(state="complete" if target == 6250 else "waiting", cards=[], pid=None)
         try:
@@ -107,8 +124,9 @@ def main():
             else:
                 command += ["-m"]
             command += ["tasks.ur10e.train", "--mode", mode, "--output", str(output), "--stop-after", str(target)]
-            if target == 2:
-                command += ["--workers", "0"]
+            # OSS cannot host multiprocessing Unix sockets. Keep data loading
+            # in process on every stage, including checkpoint resumes.
+            command += ["--workers", "0"]
             log = output / f"train-to-{target}-{int(time.time())}.log"
             handles[mode] = log.open("w")
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(map(str, cards)),
@@ -118,7 +136,7 @@ def main():
                                                stderr=subprocess.STDOUT, start_new_session=True)
             reserved[mode] = cards
             job.update(state="running", cards=cards, pid=processes[mode].pid,
-                       target=target, resumed_from=latest, log=str(log))
+                       target=target, resumed_from=latest, log=str(log), started_at=time.time())
             print(json.dumps({mode: job}), flush=True)
         done = all(j["state"] in ("complete", "failed") for j in jobs.values())
         report = {"pid": os.getpid(), "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
