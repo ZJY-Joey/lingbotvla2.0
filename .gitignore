@@ -5,6 +5,7 @@ checkpoints/
 cache/
 outputs/
 reports/
+profile_output/
 *.bundle
 *.log
 environment/installed-ppu.txt

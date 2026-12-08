@@ -104,6 +104,26 @@ phase heartbeat and marks it failed, retaining the latest complete checkpoint.
 Validation emits heartbeats while traversing windows. Status includes progress
 age and process liveness; a live process alone is not evidence of training.
 
+Optional execution-only optimization: `--full-retain-parameters` on the queue
+(or `--retain-parameters` on the trainer) retains gathered FSDP layer weights
+across gradient accumulation. Gradients still reduce every microbatch; weights
+reshard on the final backward before AdamW. The recipe, microbatch 1, global
+batch 32, precision, learning rate and optimizer remain unchanged. Runtime
+settings are recorded separately in `run.json.execution`.
+`execution.json` in the queue output may set `full.paused` and
+`full.retain_parameters` for subsequent launches. Pausing scheduling does not
+stop an existing training process.
+
+A paired replay from the same update-2 checkpoint on myk showed identical
+recorded losses and gradient norms at updates 3–5. Warm updates 4–5 averaged
+29.13 seconds in the baseline and 21.34 seconds with retention; peak allocated
+memory increased from 68.16 to 89.22 GiB per rank. This is a short paired test,
+not a claim of bitwise equality of all weights or long-run throughput.
+Standalone compute and real-input MoE probes are available as
+`python -m tasks.ur10e.profile_compute` and `python -m tasks.ur10e.profile_moe`;
+run only on an idle card. They do no optimizer updates and write ignored
+receipts under `$LINGBOT_STORAGE/profile_output/`.
+
 Launch once, after activating the environment as above:
 
 ```bash

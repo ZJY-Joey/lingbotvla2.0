@@ -76,14 +76,14 @@ def configure_parameters(model, mode, spec):
     return model, groups
 
 
-def shard_policy(model):
+def shard_policy(model, retain_parameters=False):
     from torch.distributed._composable.fsdp import fully_shard
     from torch.distributed.device_mesh import init_device_mesh
     mesh = init_device_mesh("cuda", (dist.get_world_size(),))
     core = model.model.qwenvl_with_expert
     for layer in [*core.qwenvl.model.visual.blocks, *core.qwenvl.model.language_model.layers,
                   *core.qwen_expert.model.layers]:
-        fully_shard(layer, mesh=mesh, reshard_after_forward=True)
+        fully_shard(layer, mesh=mesh, reshard_after_forward=not retain_parameters)
     fully_shard(model, mesh=mesh, reshard_after_forward=True)
 
 
@@ -139,6 +139,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stop-after", type=int, default=6250)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--retain-parameters", action="store_true",
+                        help="Keep gathered weights across accumulation to reduce communication")
     args = parser.parse_args()
     root, storage = Path(os.environ["LINGBOT_CODE"]), Path(os.environ["LINGBOT_STORAGE"])
     spec = yaml.safe_load((root / "configs/vla/ur10e/finetune.yaml").read_text())
@@ -173,13 +175,14 @@ def main():
     if rank == 0:
         write_json(args.output / "run.json", {**contract, "world": world,
                    "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+                   "execution": {"retain_parameters": args.retain_parameters, "workers": args.workers},
                    "trainable_parameters": sum(p["numel"] for p in parameter_info.values()),
                    "microbatch": spec[args.mode]["microbatch"], "auxiliary_losses": True})
         write_json(args.output / "trainable.json", parameter_info)
         (args.output / "norm_stats.json").write_bytes(norm.read_bytes())
         (args.output / "model_config.json").write_text(config.to_json_string())
     if args.mode == "full":
-        shard_policy(model)
+        shard_policy(model, retain_parameters=args.retain_parameters)
         groups = [{"params": list(model.parameters()), "lr": spec["full"]["lr"], "peak_lr": spec["full"]["lr"]}]
     optimizer = torch.optim.AdamW(groups, betas=tuple(spec["optimizer"]["betas"]),
                                   eps=spec["optimizer"]["eps"], weight_decay=spec["optimizer"]["weight_decay"], foreach=False)
@@ -211,7 +214,11 @@ def main():
         losses = torch.zeros(5, device="cuda")
         before = witness.detach().clone() if step == start + 1 else None
         adapter_before = adapter_witness.detach().clone() if before is not None and adapter_witness is not None else None
-        for _ in range(sampler.accumulation):
+        for micro_step in range(sampler.accumulation):
+            if args.mode == "full" and args.retain_parameters:
+                # Gradients still reduce every microbatch, as in the baseline.
+                # Release gathered weights on the last backward before AdamW.
+                model.set_reshard_after_backward(micro_step == sampler.accumulation - 1)
             batch = to_device(next(loader))
             targets = teachers.targets(batch)
             with torch.autocast("cuda", dtype=torch.bfloat16):

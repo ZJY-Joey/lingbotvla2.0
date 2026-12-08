@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--lora-cards", type=int, nargs="+", default=[7])
     parser.add_argument("--full-cards", type=int, nargs="+", default=[4, 5, 6])
     parser.add_argument("--stall-seconds", type=int, default=1800)
+    parser.add_argument("--full-retain-parameters", action="store_true")
     args = parser.parse_args()
     status_path = args.output / "queue.json"
     if args.status:
@@ -100,6 +101,10 @@ def main():
         for mode, job in jobs.items():
             if job["state"] != "waiting":
                 continue
+            execution = read(args.output / "execution.json", {}).get(mode, {})
+            job["paused"] = bool(execution.get("paused", False))
+            if job["paused"]:
+                continue
             output = args.output / mode
             output.mkdir(exist_ok=True)
             latest = read(output / "latest.json", {}).get("step", 0)
@@ -127,6 +132,8 @@ def main():
             # OSS cannot host multiprocessing Unix sockets. Keep data loading
             # in process on every stage, including checkpoint resumes.
             command += ["--workers", "0"]
+            if mode == "full" and execution.get("retain_parameters", args.full_retain_parameters):
+                command += ["--retain-parameters"]
             log = output / f"train-to-{target}-{int(time.time())}.log"
             handles[mode] = log.open("w")
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=",".join(map(str, cards)),
