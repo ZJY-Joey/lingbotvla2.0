@@ -18,7 +18,7 @@ from transformers import AutoProcessor
 import yaml
 
 from tasks.ur10e.checkpoints import Checkpoints, write_json
-from tasks.ur10e.data import UR10eDataset, audit_splits, sha256
+from tasks.ur10e.data import UR10eDataset, data_receipt, compute_stats, sha256
 from tasks.ur10e.smoke import make_config, load_policy
 from tasks.ur10e.teachers import Teachers, configure_training
 
@@ -71,6 +71,15 @@ def configure_parameters(model, mode, spec):
                    if ".mlp.experts." in n or ".visual." in n or ".mlp.gate." in n)
         groups = [{"params": adapters, "lr": spec["lr"], "peak_lr": spec["lr"]},
                   {"params": interfaces, "lr": spec["interface_lr"], "peak_lr": spec["interface_lr"]}]
+    elif mode == "action":
+        model.requires_grad_(False)
+        for name, p in model.named_parameters():
+            if name.startswith("model.qwenvl_with_expert.qwen_expert.") or (
+                name.startswith("model.") and not name.startswith("model.qwenvl_with_expert.")
+            ):
+                p.requires_grad_(True)
+        groups = [{"params": [p for p in model.parameters() if p.requires_grad],
+                   "lr": spec["lr"], "peak_lr": spec["lr"]}]
     else:
         groups = None
     return model, groups
@@ -127,7 +136,7 @@ def validate(model, dataset, rank, world, probe=False, heartbeat=None):
     assert torch.all(totals[:, 1] > 0)
     episode_means = (totals[:, 0] / totals[:, 1]).cpu().tolist()
     stages = {str(stage): float(np.mean([loss for loss, row in zip(episode_means, dataset.rows)
-                                         if row["stage"] == stage])) for stage in (1, 2, 3)}
+                                         if row["stage"] == stage])) for stage in sorted({row["stage"] for row in dataset.rows})}
     model.config.compute_alignment_loss = True
     model.train()
     return {"stage_action_loss": stages, "macro_action_loss": float(np.mean(list(stages.values())))}
@@ -135,15 +144,16 @@ def validate(model, dataset, rank, world, probe=False, heartbeat=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("lora", "full"), required=True)
+    parser.add_argument("--mode", choices=("lora", "full", "action"), required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--config", type=Path, default=Path("configs/vla/ur10e/finetune.yaml"))
     parser.add_argument("--stop-after", type=int, default=6250)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--retain-parameters", action="store_true",
                         help="Keep gathered weights across accumulation to reduce communication")
     args = parser.parse_args()
     root, storage = Path(os.environ["LINGBOT_CODE"]), Path(os.environ["LINGBOT_STORAGE"])
-    spec = yaml.safe_load((root / "configs/vla/ur10e/finetune.yaml").read_text())
+    spec = yaml.safe_load((root / args.config).read_text())
     stop = min(args.stop_after, spec["steps"])
     rank, world = int(os.environ.get("RANK", 0)), int(os.environ.get("WORLD_SIZE", 1))
     torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
@@ -162,12 +172,21 @@ def main():
     status("initializing")
     data_root = storage.parent / "pi05_ur10e_vegetable/data/pi_recording/lerobot/vegetable_v21_h10"
     norm = storage / "outputs/ur10e_smoke/norm_stats.json"
-    contract = {"mode": args.mode, "spec": spec, "data": audit_splits(data_root), "norm_sha256": sha256(norm)}
+    stage = spec.get("stage")
+    merge_splits = spec.get("merge_splits", False)
+    assert not merge_splits or not spec.get("eval_every"), "Merged data cannot serve as validation"
+    if stage is not None:
+        norm = args.output / "norm_stats.json"
+        if not norm.exists():
+            compute_stats(data_root, norm, stage=stage, merge_splits=merge_splits)
+    contract = {"mode": args.mode, "spec": spec, "data": data_receipt(data_root, stage, merge_splits), "norm_sha256": sha256(norm)}
     config = make_config(root)
     configure_training(root, config)
+    if args.mode == "action":
+        config.train_expert_only = True
     processor = AutoProcessor.from_pretrained(config.tokenizer_path, local_files_only=True)
-    train = UR10eDataset(data_root, "train", processor, config, norm, auxiliary=True)
-    val = UR10eDataset(data_root, "val", processor, config, norm, augment=False)
+    train = UR10eDataset(data_root, "train", processor, config, norm, auxiliary=True, stage=stage, merge_splits=merge_splits)
+    val = None if merge_splits else UR10eDataset(data_root, "val", processor, config, norm, augment=False, stage=stage)
     print("LOAD_POLICY", args.mode, rank, flush=True)
     model = load_policy(root, config)
     model, groups = configure_parameters(model, args.mode, spec[args.mode])
@@ -204,8 +223,12 @@ def main():
     best = json.loads((args.output / "best_metric.json").read_text())["value"] if (args.output / "best_metric.json").exists() else float("inf")
     witness = model.model.action_out_proj.weight
     adapter_witness = next((p for n, p in model.named_parameters() if ".lora_B." in n), None)
-    frozen = next(p for n, p in model.named_parameters() if ".visual." in n and not p.requires_grad) if args.mode == "lora" else None
+    frozen = next(p for n, p in model.named_parameters() if ".visual." in n and not p.requires_grad) if args.mode in ("lora", "action") else None
     frozen_before = frozen.detach().clone() if frozen is not None else None
+    expert = next(p for n, p in model.named_parameters() if "qwen_expert.model.layers.0.self_attn.q_proj.weight" in n) if args.mode == "action" else None
+    language = next(p for n, p in model.named_parameters() if "qwenvl.model.language_model.layers.0.self_attn.q_proj.weight" in n) if args.mode == "action" else None
+    expert_before = expert.detach().clone() if expert is not None else None
+    language_before = language.detach().clone() if language is not None else None
     for step in range(start + 1, stop + 1):
         tick = time.monotonic()
         for group in optimizer.param_groups:
@@ -234,7 +257,11 @@ def main():
             assert scalar((witness.detach() - before).abs().max()) > 0, "Optimizer did not update action interface"
             if frozen is not None:
                 assert torch.equal(frozen, frozen_before), "Frozen vision weight changed"
+            if adapter_witness is not None:
                 assert (adapter_witness.detach() - adapter_before).abs().max() > 0, "LoRA adapter did not update"
+            if expert is not None:
+                assert (expert.detach() - expert_before).abs().max() > 0, "Action expert did not update"
+                assert torch.equal(language, language_before), "Frozen language weight changed"
             print("ADAMW_UPDATE_VERIFIED", step, flush=True)
         if world > 1:
             dist.all_reduce(losses)
@@ -252,12 +279,12 @@ def main():
                 print("TRAIN", json.dumps(record), flush=True)
         improved = False
         heartbeat = lambda count: status("validating", step=step, windows=count)
-        if step >= 2 and not (args.output / "validation_probe.json").exists():
+        if val is not None and step >= 2 and not (args.output / "validation_probe.json").exists():
             with torch.random.fork_rng():
                 probe_metrics = validate(model, val, rank, world, probe=True, heartbeat=heartbeat)
             if rank == 0:
                 write_json(args.output / "validation_probe.json", {"step": step, **probe_metrics})
-        if step % spec["eval_every"] == 0 or step == spec["steps"]:
+        if val is not None and (step % spec["eval_every"] == 0 or step == spec["steps"]):
             # Validation must not change training RNG.
             with torch.random.fork_rng():
                 metrics = validate(model, val, rank, world, heartbeat=heartbeat)

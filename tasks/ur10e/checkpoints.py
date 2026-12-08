@@ -39,7 +39,7 @@ class Checkpoints:
         path = self.output / "checkpoints" / f"step_{step:06d}"
         path.mkdir(parents=True, exist_ok=True)
         self.barrier()
-        if self.mode == "lora":
+        if self.mode != "full":
             trainable = {n for n, p in self.model.named_parameters() if p.requires_grad}
             state = {n: p.detach().cpu() for n, p in self.model.state_dict().items() if n in trainable}
             torch.save({"model": state, "optimizer": cpu_tree(self.optimizer.state_dict())}, path / "state.pt")
@@ -71,7 +71,7 @@ class Checkpoints:
         meta = json.loads((path / "complete.json").read_text())
         assert meta["contract"] == self.contract, "Resume configuration/data differs"
         assert meta["world"] == self.world, "Resume requires the same rank count"
-        if self.mode == "lora":
+        if self.mode != "full":
             state = torch.load(path / "state.pt", map_location="cpu", weights_only=False)
             expected = {n for n, p in self.model.named_parameters() if p.requires_grad}
             assert set(state["model"]) == expected

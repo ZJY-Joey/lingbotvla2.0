@@ -59,14 +59,35 @@ def audit_splits(root):
     return {"source": str(root), "manifest_sha256": sha256(root / "episode_manifest.json"), "splits": receipts}
 
 
-def compute_stats(root, output):
+def select_rows(root, split, stage=None, merge_splits=False):
+    if merge_splits:
+        assert split == "train", "Merged episodes are training data, never held-out evaluation"
+    rows = []
+    for source in (("train", "val", "test") if merge_splits else (split,)):
+        selected = json.loads((Path(root) / source / "meta/full_windows.json").read_text())
+        rows.extend([{**row, "source_split": source} for row in selected] if merge_splits else selected)
+    rows = [row for row in rows if stage is None or row["stage"] == stage]
+    assert rows, f"Empty {split} stage {stage}"
+    return rows
+
+
+def data_receipt(root, stage=None, merge_splits=False):
+    receipt = audit_splits(root)
+    if stage is not None or merge_splits:
+        receipt["selection"] = {"stage": stage, "merge_splits": merge_splits, "splits": {
+            split: select_rows(root, split, stage, merge_splits)
+            for split in (("train",) if merge_splits else ("train", "val", "test"))}}
+    return receipt
+
+
+def compute_stats(root, output, stage=None, merge_splits=False):
     """Only training full-window starts and their ten target steps enter statistics."""
     root, output = Path(root), Path(output)
-    receipt = audit_splits(root)
+    receipt = data_receipt(root, stage, merge_splits)
     states, actions = [], []
-    rows = json.loads((root / "train/meta/full_windows.json").read_text())
+    rows = select_rows(root, "train", stage, merge_splits)
     for row in rows:
-        table = pq.read_table(root / "train" / f"data/chunk-000/episode_{row['episode_index']:06d}.parquet",
+        table = pq.read_table(root / row.get("source_split", "train") / f"data/chunk-000/episode_{row['episode_index']:06d}.parquet",
                               columns=["state", "actions"])
         n = row["valid_starts"]
         assert len(table) == n + HORIZON - 1
@@ -89,18 +110,18 @@ def compute_stats(root, output):
 
 
 class UR10eDataset(torch.utils.data.Dataset):
-    def __init__(self, root, split, processor, config, stats_path, augment=True, auxiliary=False):
+    def __init__(self, root, split, processor, config, stats_path, augment=True, auxiliary=False, stage=None, merge_splits=False):
         from lingbotvla.data.vla_data.utils import FeatureTransform
 
         if split not in ("train", "val", "test"):
             raise ValueError(split)
         self.root, self.split = Path(root), split
-        self.rows = json.loads((self.root / split / "meta/full_windows.json").read_text())
+        self.rows = select_rows(self.root, split, stage, merge_splits)
         self.ends = list(accumulate(r["valid_starts"] for r in self.rows))
         self.augment = augment and split == "train"
         self.auxiliary = auxiliary
         receipt = json.loads(Path(stats_path).read_text())["provenance"]
-        assert receipt == audit_splits(self.root), "Statistics belong to a different export"
+        assert receipt == data_receipt(self.root, stage, merge_splits), "Statistics belong to a different export"
         data_config = SimpleNamespace(joints=[repr(j) for j in JOINTS], cameras=CAMERAS,
                                      norm_type=[repr({k: "meanstd"}) for j in JOINTS for k in j])
         self.transform = FeatureTransform(
@@ -114,7 +135,7 @@ class UR10eDataset(torch.utils.data.Dataset):
 
     @lru_cache(maxsize=16)
     def episode(self, idx):
-        table = pq.ParquetFile(self.root / self.split / f"data/chunk-000/episode_{idx:06d}.parquet")
+        table = pq.ParquetFile(self.root / self.rows[idx].get("source_split", self.split) / f"data/chunk-000/episode_{self.rows[idx]['episode_index']:06d}.parquet")
         ends = list(accumulate(table.metadata.row_group(i).num_rows for i in range(table.num_row_groups)))
         return table, ends, to_pose(table.read(columns=["actions"])["actions"].to_pylist())
 

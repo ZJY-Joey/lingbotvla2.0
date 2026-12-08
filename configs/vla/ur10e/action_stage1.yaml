@@ -1,0 +1,17 @@
+seed: 42
+stage: 1
+merge_splits: true
+steps: 2600
+global_batch: 32
+warmup_steps: 100
+eval_every: 0
+save_every: 400
+preflight_steps: 100
+optimizer:
+  betas: [0.9, 0.95]
+  eps: 1.0e-8
+  weight_decay: 0.0
+  clip_norm: 1.0
+action:
+  lr: 5.0e-5
+  microbatch: 1

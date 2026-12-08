@@ -155,3 +155,48 @@ unchanged pretrained base; full checkpoints use sharded distributed state.
 Resume verifies dataset/config/norm hashes and rank count, restores RNG and the
 deterministic global sample stream. `complete.json` is written last; incomplete
 checkpoints are not advertised for resume. Outputs remain ignored by Git on OSS.
+
+### Fixed-position action-expert run
+
+`configs/vla/ur10e/action_stage1.yaml` starts from official LingBot base weights,
+not the preceding LoRA checkpoint. It updates the complete action expert
+(including routers/MoE), task projections, time/query parameters and auxiliary
+heads; the vision/language backbone is frozen and kept in eval mode.
+
+At the user's explicit request, all 51 stage-1 fixed-position episodes are used:
+31 formerly train, 17 formerly validation, 3 formerly test, totaling 16300 windows.
+Filtering uses original stage labels and retains source split plus parquet ID.
+Normalization uses these 51 now-training episodes. Source files and the ongoing
+all-stage LoRA/full experiments are unchanged. This run has NO held-out validation
+or test: it must not report the old stage-1 holdouts as unseen performance, and
+needs newly collected data or independent robot trials. It is not a controlled
+comparison with the all-stage runs.
+
+Budget: 2600 updates (about 5.1 training-window passes), global batch32, microbatch1,
+accumulation32, AdamW LR5e-5, warmup100; save every400 and final. Existing losses,
+weak augmentation, 30Hz, horizon10 retained. No best-validation checkpoint selection.
+Saved trainable weights require the original frozen base weights for deployment.
+
+Activate the existing verified environment and inspect the dependency queue:
+
+```bash
+source /mnt/data/nas/B_zone_nas/mayukai/jiayi/lingbotvla2.0/environment/activate-myk.sh
+cd "$LINGBOT_CODE"
+python -m tasks.ur10e.action_queue --after "$LINGBOT_STORAGE/outputs/ur10e_ft_20261207" --output "$LINGBOT_STORAGE/outputs/ur10e_action_stage1_20261208" --card 7 --status
+```
+
+Launch the queue with the same arguments, omitting `--status`, under nohup with
+stdout/stderr in the output directory. It waits for LoRA's successful queue state
+and complete step6250 checkpoint, then two idle-card checks. Failed LoRA blocks it.
+It runs 2 -> 100 -> 2600 with optimizer/checkpoint resume gates, 30-minute heartbeat
+timeout, no automatic failure retry, and singleton lock. Existing jobs stay active.
+
+Independent diagnostic (only on an already confirmed idle card):
+
+```bash
+CUDA_VISIBLE_DEVICES=6 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 python -u -m tasks.ur10e.train --mode action --config configs/vla/ur10e/action_stage1.yaml --output "$LINGBOT_STORAGE/outputs/action_stage1_all_probe" --stop-after 2 --workers 0
+```
+
+This output is separate from the formal run. Resuming with `--stop-after 3` checks
+optimizer/RNG restoration. Earlier `action_stage1_probe` used the original subset;
+never resume that output with the new all-stage1 configuration.
